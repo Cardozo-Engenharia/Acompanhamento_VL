@@ -229,6 +229,7 @@ textarea{min-height:78px;resize:vertical}
   <input type="text" id="fBusca" placeholder="Buscar colaborador" style="margin-bottom:12px">
   <div class="tira" id="tiraMes"></div>
   <div class="nota" id="notaMes"></div>
+  <button class="btn sec" id="btnRelatorio" style="margin-bottom:14px">Baixar relatório do mês</button>
   <div id="listaMes"></div>
 </section>
 
@@ -599,6 +600,7 @@ function pintaMes(){
     el.innerHTML = el.options[0].outerHTML + vals.map(v => `<option>${esc(v)}</option>`).join('');
     el.value = atual;
   };
+  enchePeriodos();
   enche('#fStatus', ['Previsto','Realizado','Não realizado','Reprogramado']);
   enche('#fUnidade', [...new Set(CRONO.map(c=>c.unidade).filter(Boolean))].sort());
   enche('#fEquipe',  [...new Set(CRONO.map(c=>c.equipe).filter(Boolean))].sort());
@@ -616,6 +618,7 @@ function pintaMes(){
   else if(fs === 'Não realizado') l = l.filter(c => estadoDe(c) === 'nao');
   else if(fs === 'Reprogramado') l = l.filter(c => estadoDe(c) === 'fora');
 
+  ULTIMO_RECORTE = noPeriodo;
   const r = resumo(noPeriodo);
   $('#tiraMes').className = 'tira q4';
   $('#tiraMes').innerHTML =
@@ -623,6 +626,9 @@ function pintaMes(){
      <div class="mini ok"><b>${r.ok}</b><span>Realizados</span></div>
      <div class="mini erro"><b>${r.nao}</b><span>Não realizados</span></div>
      <div class="mini ${r.aderencia>=80?'ok':r.aderencia>=50?'alerta':'erro'}"><b>${r.aderencia}%</b><span>Aderência</span></div>`;
+  const am = mesSelecionado();
+  $('#btnRelatorio').textContent = am ? 'Baixar relatório de ' + nomeMes(am) : 'Baixar relatório do período';
+  $('#btnRelatorio').disabled = !ULTIMO_RECORTE.length;
   $('#notaMes').textContent = r.vencidos
     ? `Aderência sobre ${r.vencidos} ${r.vencidos === 1 ? 'acompanhamento vencido' : 'acompanhamentos vencidos'}` +
       (r.atrasados ? `, sendo ${r.atrasados} sem registro` : '') +
@@ -640,6 +646,14 @@ function pintaMes(){
 }
 ['#fPeriodo','#fStatus','#fUnidade','#fEquipe','#fBusca'].forEach(s => $(s).oninput = pintaMes);
 
+const MESES = ['janeiro','fevereiro','março','abril','maio','junho',
+               'julho','agosto','setembro','outubro','novembro','dezembro'];
+const mesIso = d => d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0');
+function nomeMes(am){
+  const [a, m] = am.split('-');
+  return MESES[+m - 1].charAt(0).toUpperCase() + MESES[+m - 1].slice(1) + ' de ' + a;
+}
+
 function periodo(v){
   const d = new Date(); d.setHours(12,0,0,0);
   if(v === 'semana'){
@@ -649,7 +663,40 @@ function periodo(v){
   }
   if(v === 'mes')      return [isoLocal(new Date(d.getFullYear(), d.getMonth(), 1)), isoLocal(new Date(d.getFullYear(), d.getMonth()+1, 0))];
   if(v === 'anterior') return [isoLocal(new Date(d.getFullYear(), d.getMonth()-1, 1)), isoLocal(new Date(d.getFullYear(), d.getMonth(), 0))];
+  if(v && v.indexOf('m:') === 0){
+    const [a, m] = v.slice(2).split('-').map(Number);
+    return [isoLocal(new Date(a, m-1, 1)), isoLocal(new Date(a, m, 0))];
+  }
   return ['', ''];
+}
+
+/* o mes selecionado, quando o filtro aponta para um mes inteiro */
+function mesSelecionado(){
+  const v = $('#fPeriodo').value, d = new Date();
+  if(v && v.indexOf('m:') === 0) return v.slice(2);
+  if(v === 'mes') return mesIso(d);
+  if(v === 'anterior') return mesIso(new Date(d.getFullYear(), d.getMonth()-1, 1));
+  return '';
+}
+
+/* monta a lista de meses a partir do que existe no cronograma */
+function enchePeriodos(){
+  const sel = $('#fPeriodo'), atual = sel.value;
+  const hoje0 = new Date();
+  const meses = new Set([mesIso(hoje0), mesIso(new Date(hoje0.getFullYear(), hoje0.getMonth()-1, 1))]);
+  CRONO.forEach(c => { if(c.data) meses.add(c.data.slice(0,7)) });
+  const lista = [...meses].sort().reverse();
+  const esteMes = mesIso(hoje0);
+  const mesAnterior = mesIso(new Date(hoje0.getFullYear(), hoje0.getMonth()-1, 1));
+  sel.innerHTML =
+    '<option value="mes">Este mês</option>' +
+    '<option value="semana">Esta semana</option>' +
+    '<option value="anterior">Mês anterior</option>' +
+    (lista.length ? '<optgroup label="Escolher mês">' + lista
+        .filter(m => m !== esteMes && m !== mesAnterior)
+        .map(m => `<option value="m:${m}">${esc(nomeMes(m))}</option>`).join('') + '</optgroup>' : '') +
+    '<option value="">Todo o histórico</option>';
+  sel.value = [...sel.options].some(o => o.value === atual) ? atual : 'mes';
 }
 
 /* ============ tela Carteira ============ */
@@ -1052,8 +1099,109 @@ ${fichas}</body></html>`;
   baixa(`evidencias_vl_${hoje()}.html`, doc, 'text/html;charset=utf-8');
 }
 
+
+/* ============ relatório de fechamento ============ */
+function conta(lista, chaveFn){
+  const m = {};
+  lista.forEach(c => { const k = (chaveFn(c) || '').trim(); if(k) m[k] = (m[k] || 0) + 1 });
+  return Object.keys(m).sort((a,b) => m[b] - m[a] || a.localeCompare(b)).map(k => [k, m[k]]);
+}
+
+function tabela(titulo, linhas, rotulo){
+  if(!linhas.length) return '';
+  const tot = linhas.reduce((a,x) => a + x[1], 0);
+  return `<h3>${esc(titulo)}</h3><table class="t"><thead><tr><th>${esc(rotulo)}</th><th class="n">Qtd</th><th class="n">%</th></tr></thead><tbody>` +
+    linhas.map(([k,v]) => `<tr><td>${esc(k)}</td><td class="n">${v}</td><td class="n">${Math.round(v/tot*100)}%</td></tr>`).join('') +
+    `<tr class="tt"><td>Total</td><td class="n">${tot}</td><td class="n">100%</td></tr></tbody></table>`;
+}
+
+function baixarRelatorio(){
+  const lista = ULTIMO_RECORTE.slice().sort((a,b) => a.data.localeCompare(b.data) || a.nome.localeCompare(b.nome));
+  if(!lista.length){ alerta('Não há acompanhamentos no período selecionado.'); return }
+  const am = mesSelecionado();
+  const titulo = am ? nomeMes(am) : (brData(lista[0].data) + ' a ' + brData(lista[lista.length-1].data));
+  const r = resumo(lista);
+
+  const realizados = lista.filter(c => estadoDe(c) === 'ok');
+  const naoReal    = lista.filter(c => estadoDe(c) === 'nao');
+  const foraConta  = lista.filter(c => estadoDe(c) === 'fora');
+  const semReg     = lista.filter(c => estadoDe(c) === 'previsto' && c.data < hoje());
+  const aVencer    = lista.filter(c => estadoDe(c) === 'previsto' && c.data >= hoje());
+  const temRes     = realizados.some(c => c.res);
+  const naConta    = lista.filter(c => estadoDe(c) !== 'fora');
+
+  const cor = r.aderencia >= 80 ? 'ok' : r.aderencia >= 50 ? 'al' : 'er';
+  const kpi = (v, rot, cl) => `<div class="k ${cl||''}"><b>${v}</b><span>${rot}</span></div>`;
+
+  const linha = c => {
+    const e = estadoDe(c);
+    const sit = e === 'ok' ? '<span class="p ok">Realizado</span>'
+      : e === 'nao' ? '<span class="p er">Não realizado</span>'
+      : e === 'fora' ? `<span class="p ci">${esc(c.status)}</span>`
+      : c.data < hoje() ? '<span class="p al">Sem registro</span>' : '<span class="p ci">A vencer</span>';
+    const obs = e === 'ok' ? esc(c.res || '') : e === 'nao' ? esc(c.mot || 'Motivo não informado') : '';
+    return `<tr><td class="d">${brData(c.data)}</td><td>${esc(c.nome)}</td><td>${esc(c.equipe||'')}</td>` +
+           `<td>${esc(c.tipo||'')}</td><td>${sit}</td><td>${obs}</td></tr>`;
+  };
+
+  const logo = (document.querySelector('.marca img') || {}).src || '';
+
+  const doc = `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8">
+<title>Acompanhamento de VL — ${esc(titulo)}</title><style>
+*{box-sizing:border-box}
+body{font-family:Arial,Helvetica,sans-serif;color:#1D2329;max-width:900px;margin:0 auto;padding:30px 26px;font-size:13px;line-height:1.5}
+.cab{display:flex;align-items:flex-start;gap:16px;border-bottom:3px solid #1551A7;padding-bottom:14px;margin-bottom:20px}
+.cab img{height:38px}
+h1{font-size:19px;margin:0 0 2px;color:#0E3B7A}
+.sub{color:#54585B;font-size:12px;margin:0}
+h2{font-size:14px;margin:26px 0 10px;color:#1551A7;border-bottom:1px solid #DCE2EA;padding-bottom:5px}
+h3{font-size:12.5px;margin:18px 0 7px;color:#54585B}
+.kpis{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:6px}
+.k{flex:1;min-width:120px;border:1px solid #DCE2EA;border-radius:8px;padding:12px 10px;text-align:center}
+.k b{display:block;font-size:26px;line-height:1.1;color:#1551A7}
+.k span{font-size:11px;color:#54585B}
+.k.ok b{color:#1B7A4B} .k.al b{color:#B0741A} .k.er b{color:#B33A30}
+.nota{font-size:11.5px;color:#54585B;margin:10px 0 0}
+table.t{width:100%;border-collapse:collapse;margin-bottom:6px}
+table.t th{text-align:left;background:#EAF0FA;color:#0E3B7A;font-size:11px;text-transform:uppercase;letter-spacing:.04em;padding:7px 8px;border-bottom:1px solid #DCE2EA}
+table.t td{padding:6px 8px;border-bottom:1px solid #F0F3F6;vertical-align:top}
+table.t .n{text-align:right;width:68px}
+table.t .d{white-space:nowrap;width:80px}
+table.t tr.tt td{font-weight:bold;border-top:1px solid #DCE2EA;border-bottom:none}
+.p{display:inline-block;padding:2px 8px;border-radius:11px;font-size:11px;font-weight:bold;white-space:nowrap}
+.p.ok{background:#E3F3EA;color:#1B7A4B} .p.er{background:#FAE7E5;color:#B33A30}
+.p.al{background:#FBF0DC;color:#B0741A} .p.ci{background:#EDF0F3;color:#54585B}
+@media print{body{padding:0;max-width:none} h2{page-break-after:avoid} table.t{page-break-inside:auto} tr{page-break-inside:avoid}}
+</style></head><body>
+
+<div class="cab">${logo ? `<img src="${logo}" alt="Cardozo Engenharia">` : ''}
+  <div><h1>Acompanhamento de VL — ${esc(titulo)}</h1></div>
+</div>
+
+<h2>Resultado do período</h2>
+<div class="kpis">
+  ${kpi(r.total, 'Previstos')}
+  ${kpi(r.ok, 'Realizados', 'ok')}
+  ${kpi(r.nao, 'Não realizados', 'er')}
+  ${kpi(r.aderencia + '%', 'Aderência', cor)}
+</div>
+
+${temRes ? tabela('Resultado dos acompanhamentos realizados', conta(realizados, c => c.res), 'Resultado') : ''}
+${tabela('Motivos de não realização', conta(naoReal, c => c.mot || 'Motivo não informado'), 'Motivo')}
+${tabela('Por tipo de acompanhamento', conta(naConta, c => c.tipo), 'Tipo')}
+${tabela('Por equipe', conta(naConta, c => c.equipe), 'Equipe')}
+
+<h2>Relação dos acompanhamentos</h2>
+<table class="t"><thead><tr><th>Data</th><th>Colaborador</th><th>Equipe</th><th>Tipo</th><th>Situação</th><th>Resultado / motivo</th></tr></thead>
+<tbody>${lista.map(linha).join('')}</tbody></table>
+</body></html>`;
+
+  baixa(`acompanhamento_vl_${am || hoje()}.html`, doc, 'text/html;charset=utf-8');
+}
+
 /* ============ sincronização com a base ============ */
 let sincronizando = false;
+let ULTIMO_RECORTE = [];
 async function sincronizar(manual){
   if(sincronizando) return;
   if(!CFG.endpoint){ if(manual) alerta('Este atalho foi salvo sem o endereço da base. Apague o ícone da tela de início e adicione de novo, abrindo pelo link completo que a Aline enviou.'); return }
@@ -1080,6 +1228,7 @@ async function sincronizar(manual){
   if(b){ b.disabled = false; b.textContent = 'Atualizar agora' }
 }
 $('#btnSincronizar').onclick = () => sincronizar(true);
+$('#btnRelatorio').onclick = baixarRelatorio;
 addEventListener('online', () => sincronizar(false));
 
 /* ============ ajustes ============ */
